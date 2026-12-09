@@ -121,6 +121,20 @@
     tr { page-break-inside:avoid; }
     .pb { page-break-after:always; margin:0; } .pb:last-of-type { page-break-after:auto; }
   }
+  /* 붙여넣기 입력: 미리보기 */
+  #bkPaste { width:100%; box-sizing:border-box; font-size:15px; line-height:1.5; }
+  .pv { margin-top:10px; border:2px solid #1f5fae; border-radius:8px; padding:10px; background:#fff; }
+  .pvCond { text-align:center; margin-bottom:8px; line-height:1.35; }
+  .pvCond .c1 { font-size:14px; color:#444; }
+  .pvCond .c2 { font-size:22px; font-weight:bold; color:#1f5fae; }
+  .pv table.pvT { width:100%; min-width:0; table-layout:auto; }
+  .pv table.pvT td, .pv table.pvT th { padding:5px 6px; }
+  .pv table.pvT td.l { text-align:left; word-break:keep-all; }
+  .pvBad { color:#c62828 !important; font-weight:bold; background:#fdecea; }
+  .pvWarn { color:#b45309; font-size:12px; }
+  .pvSum { margin:8px 0; font-size:13px; }
+  .pvBtns { display:flex; gap:8px; flex-wrap:wrap; }
+  .pvBtns .btn { padding:8px 16px; font-size:15px; }
   /* 휴대폰: 메뉴는 옆으로 밀고, 넓은 표는 옆으로 스크롤 */
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   @media screen and (max-width: 760px) {
@@ -137,13 +151,19 @@
     .sheet .head h2 { font-size: 20px; }
     .sign { display: none; }   /* 결재란은 화면에서만 숨김 (인쇄·PDF에는 그대로) */
     .tools { flex-wrap: wrap; }
+    .box table.pvT { min-width: 0; }   /* 미리보기 표는 화면 폭에 맞춤 (옆으로 밀지 않음) */
+    .pv { padding: 8px 6px; }
+    .pvCond .c2 { font-size: 19px; }
+    .pv table.pvT td, .pv table.pvT th { padding: 6px 4px; font-size: 14px; }
+    .pvBtns .btn { flex: 1 1 auto; padding: 11px 10px; }
+    #bkPaste { font-size: 16px; }   /* 16px 미만이면 휴대폰이 입력할 때 화면을 확대함 */
   }
 </style>
 </head>
 <body>
 <header>
   <div class="bar">
-    <h1>트랙 매니저 <small style="font-weight:normal;font-size:12px;color:#6b7280">v0.2.2 웹앱</small></h1>
+    <h1>트랙 매니저 <small style="font-weight:normal;font-size:12px;color:#6b7280">v0.3.0 웹앱</small></h1>
     <nav id="nav"></nav>
     <span id="saved"></span>
   </div>
@@ -169,7 +189,7 @@
 "use strict";
 /* ===================== 데이터 ===================== */
 const KEY = "trackmanager-data";   /* 버전이 바뀌어도 그대로 둘 것: 바꾸면 코치 기록이 안 보임 */
-const VERSION = "v0.2.2";
+const VERSION = "v0.3.0";
 const TABS = [["att","출석부"],["log","훈련일지"],["week","주간 계획"],["month","월간 계획"],["rec","기록"],["grow","성장 분석"],["meet","대회"],["counsel","상담일지"],["gear","장비"],["stat","출석 통계"],["report","주간 보고"],["roster","명단"],["set","설정·백업"]];
 const DOW = ["일","월","화","수","목","금","토"];
 const MARKS = ["", "○", "사"];   /* ○ 출석 · 사 부모님이 미리 알린 결석·대회·행사 · 빈칸 결석. 예전 표시 △(=출석)·공(=사)·×(=결석)도 그대로 읽음 */
@@ -618,6 +638,45 @@ const condLabel = c => { const [p, s] = c.split("|"); return (p === "운동장(�
 const EVENTS = ["50m", "80m", "100m", "200m", "600m", "800m", "높이뛰기", "멀리뛰기", "포환던지기"];
 /* 측정 기록지(종이)와 같은 순서: 학년 → 이름 */
 const paperOrder = () => roster().slice().sort((a, b) => (+a.grade || 0) - (+b.grade || 0) || String(a.name).localeCompare(String(b.name), "ko"));
+/* ===== 휴대폰 메모 붙여넣기: "이름 1차 2차 메모" → 미리보기 → 저장 → 되돌리기 ===== */
+/* 종목별로 이상해 보이는 기록 범위 (초 또는 m). 벗어나면 미리보기에서 빨간색 */
+const PV_RANGE = { "50m": [7, 15], "80m": [10, 22], "100m": [12, 28], "200m": [25, 60], "600m": [90, 300], "800m": [120, 420], "높이뛰기": [0.5, 2], "멀리뛰기": [1, 6.5], "포환던지기": [1.5, 20] };
+const PV_MARK = /^(\d+[:분']\d{1,2}(?:\.\d+)?|\d+(?:\.\d+)?|\d+m\d+)$/i;
+const pvTok = s => String(s).replace(/초$/, "").replace(/분/, ":").replace(/'/, ":");
+function pvParse(p) {
+  const names = roster().filter(r => r.name).sort((a, b) => b.name.length - a.name.length), rng = PV_RANGE[p.event], rows = [];
+  String(p.text || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean).forEach(line => {
+    if (/^\d+\s*조$|^혼자$/.test(line)) return;   /* 조 표시 줄은 무시 */
+    let body = line.replace(/^\d+\s*[.)]\s*/, "");   /* "1. 김하나 ..." 같은 번호는 뺌 */
+    const glued = names.find(r => body.startsWith(r.name) && body.length > r.name.length && /[\d\s]/.test(body[r.name.length]));
+    if (glued) body = glued.name + " " + body.slice(glued.name.length);   /* "김하나8.74"처럼 붙여 쓴 경우 */
+    const t = body.split(/\s+/), name = t.shift(), marks = [];
+    while (t.length && marks.length < 2 && PV_MARK.test(pvTok(t[0]))) marks.push(pvTok(t.shift()));
+    const r = names.find(x => x.name === name), bad = marks.map(m => { const v = markVal(m); return v == null || (rng && (v < rng[0] || v > rng[1])); });
+    const tags = marks.length === 2 ? ["1차", "2차"] : [p.slot === "b" ? "2차" : "1차"];
+    const dup = r ? tags.slice(0, marks.length).filter(tg => S.records.some(x => x.sid === r.id && x.date === p.date && x.event === p.event && new RegExp("^" + tg).test(x.note || ""))) : [];
+    rows.push({ line, name, sid: r ? r.id : "", marks, tags, memo: t.join(" "), bad, dup });
+  });
+  return rows;
+}
+function pvBox(p) {
+  const rows = pvParse(p), ok = rows.filter(x => x.sid && x.marks.length), nRec = ok.reduce((s, x) => s + x.marks.length, 0);
+  const nName = rows.filter(x => !x.sid).length, nNo = rows.filter(x => x.sid && !x.marks.length).length, nBad = ok.reduce((s, x) => s + x.bad.filter(Boolean).length, 0);
+  const rng = PV_RANGE[p.event], unit = isField(p.event) ? "m" : "초";
+  const mk = (x, i) => { const m = x.marks[i]; if (m == null) return `<td>-</td>`; return `<td class="${x.bad[i] ? "pvBad" : ""}">${esc(m)}</td>`; };
+  const one = rows.every(x => x.marks.length < 2), slotName = p.slot === "b" ? "2차" : "1차";
+  return `<div class="pv"><div class="pvCond"><div class="c1">${dk(p.date)} · ${esc(p.event)} · ${p.place === "대회" ? "대회 기록" : "훈련 기록"}</div><div class="c2">${esc(condLabel((p.place === "대회" ? "대회" : p.place) + "|" + p.start))}</div><div class="c1">이 조건이 아래 ${nRec}개 기록 모두에 들어갑니다</div></div>
+    <table class="pvT"><tr><th>이름</th><th>${one ? slotName : "1차"}</th>${one ? "" : "<th>2차</th>"}<th>메모</th></tr>
+    ${rows.map(x => `<tr><td class="${x.sid ? "" : "pvBad"}">${esc(x.name || x.line)}${x.sid ? "" : `<div style="font-size:11px">명단에 없음</div>`}</td>${x.marks.length ? mk(x, 0) + (one ? "" : mk(x, 1)) : `<td colspan="${one ? 1 : 2}" class="pvBad">기록 없음</td>`}<td class="l">${esc(x.memo)}${x.dup.length ? `<div class="pvWarn">이미 저장된 ${x.dup.join("·")} 있음</div>` : ""}</td></tr>`).join("")}
+    </table>
+    <div class="pvSum">저장할 기록 <b>${nRec}개</b>${nName ? ` · <span class="pvBad">명단에 없는 이름 ${nName}줄 (저장 안 함)</span>` : ""}${nNo ? ` · <span class="pvBad">기록 없는 줄 ${nNo}개 (저장 안 함)</span>` : ""}${nBad ? ` · <span class="pvBad">확인할 숫자 ${nBad}개</span>` : ""}${rng ? `<div class="hint" style="margin:4px 0 0">빨간 숫자: ${esc(p.event)}에서 ${rng[0]}~${rng[1]}${unit} 밖이거나 읽을 수 없는 기록</div>` : ""}</div>
+    <div class="pvBtns"><button class="btn pri" data-act="pvSave"${nRec ? "" : " disabled"}>확인, ${nRec}개 저장</button><button class="btn" data-act="pvCancel">고치기 / 취소</button></div></div>`;
+}
+function undoBar() {
+  const L = S.meta.lastBatch; if (!L) return "";
+  const n = S.records.filter(x => x.batch === L.id).length; if (!n) return "";
+  return `<div class="frm" style="margin-bottom:8px"><button class="btn" data-act="pvUndo" style="border-color:#b45309;color:#b45309">↶ 되돌리기</button><span class="hint" style="margin:0">방금 붙여넣기로 넣은 ${dk(L.date)} ${esc(L.event)} 기록 ${n}개를 지웁니다</span></div>`;
+}
 /* 한 번 측정한 기록을 표로 한꺼번에 입력 (1차·2차) */
 function bulkBox(ev, evs) {
   const rs = paperOrder(), dr = S.meta.bkDraft || {}, place = placeOf(dr.bkP || cur.bkPlace || "운동장(모래)"), start = dr.bkS || cur.bkStart || "서서 출발", dv = (sid, f) => esc(dr[sid + "|" + f] || "");
@@ -639,10 +698,12 @@ function bulkBox(ev, evs) {
         return ks.length ? ks.map(k => { const [d, e] = k.split("|"); return `<button class="btn" style="padding:2px 8px" data-act="bkLoad" data-d="${d}" data-e="${esc(e)}" title="이 측정을 표로 불러와 고치기">${dk(d)} ${esc(e)} (${ss[k]})</button>`; }).join("") : `<span class="hint" style="margin:0">없음</span>`; })()}
       ${hasDraft ? `<span style="color:#b45309;font-weight:bold">아직 저장하지 않은 입력이 있습니다 → "기록 저장"을 눌러 주세요</span>` : ""}
     </div>
-    <details style="margin-bottom:8px"><summary class="btn" style="display:inline-block;cursor:pointer">📋 휴대폰 메모 붙여넣기 (이름과 기록을 한 번에)</summary>
-      <p class="hint" style="margin:6px 0">메모를 그대로 붙여넣으면 아래 표가 채워집니다. "1조"처럼 적은 줄 아래 학생은 그 조로 들어갑니다. 채워진 표를 확인한 뒤 "기록 저장"을 누르세요.</p>
-      <textarea id="bkPaste" rows="6" placeholder="1조&#10;김하나 1:26.67&#10;이두리 1:27.47&#10;2조&#10;박세찬 1:18.10"></textarea>
-      <div style="margin-top:6px;display:flex;gap:8px;align-items:center"><select id="bkPasteF" class="btn"><option value="a">1차 칸에</option><option value="b">2차 칸에</option></select><button class="btn" data-act="bkPaste">표에 채우기</button></div></details>
+    ${undoBar()}
+    <details style="margin-bottom:8px"${cur.pvText || cur.pv ? " open" : ""}><summary class="btn" style="display:inline-block;cursor:pointer">📋 휴대폰 메모 붙여넣기 (이름과 기록을 한 번에)</summary>
+      <p class="hint" style="margin:6px 0">한 줄에 <b>이름 · 1차 · 2차 · 메모</b> 순서로 적습니다. 숫자가 하나면 1회 기록, 둘이면 1차·2차입니다. 분:초(2:00.16)도 됩니다. "1조"처럼 조만 적은 줄은 건너뜁니다. 장소·출발은 위에서 고른 값이 이번 묶음 전체에 들어갑니다.</p>
+      <textarea id="bkPaste" rows="6" placeholder="1조&#10;김하나 8.74 8.65 사진 확인&#10;이두리 2:00.16">${esc(cur.pvText || "")}</textarea>
+      <div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="hint" style="margin:0">숫자가 하나인 줄은 <select id="bkPasteF" class="btn"><option value="a" ${cur.pvSlot === "b" ? "" : "selected"}>1차</option><option value="b" ${cur.pvSlot === "b" ? "selected" : ""}>2차</option></select>로</label><button class="btn pri" data-act="bkPaste">미리보기</button></div>
+      ${cur.pv ? pvBox(cur.pv) : ""}</details>
     <table class="bk"><tr><th style="width:44px">학년</th><th style="width:90px">이름</th><th style="width:100px">1차</th><th style="width:52px">조</th><th style="width:100px">2차</th><th style="width:52px">조</th><th>비고 (출발·자세 등)</th></tr>
     ${rs.map((r, i) => { const inp = (f, c, w, num) => `<td><input class="bki" data-sid="${r.id}" data-f="${f}" data-r="${i}" data-c="${c}"${num ? ' inputmode="decimal"' : ""} value="${dv(r.id, f)}" style="width:${w}"></td>`;
       return `<tr><td>${esc(r.grade)}</td><td>${esc(r.name)}</td>${inp("a", 0, "80px", 1)}${inp("ag", 1, "36px", 1)}${inp("b", 2, "80px", 1)}${inp("bg", 3, "36px", 1)}${inp("n", 4, "100%")}</tr>`; }).join("")}
@@ -1058,20 +1119,41 @@ function extraAct(act, b) {
     if (!(dr.ids || []).length && Object.keys(dr).some(k => k.includes("|") && dr[k]) && !ask("아직 저장하지 않은 입력이 지워집니다. 표를 비울까요?")) return true;
     delete S.meta.bkDraft; save(); show(cur.tab); toast("표를 비웠습니다. 날짜·종목을 맞추고 입력하세요"); return true;
   }
-  if (act === "bkPaste") {   /* 메모 "1조 / 이름 1:26.67" → 측정표 임시 입력(아직 저장 안 됨) */
-    const f = $("bkPasteF").value, d = S.meta.bkDraft = S.meta.bkDraft || {}, names = roster().filter(r => r.name).sort((a, b) => b.name.length - a.name.length), miss = [];
-    let grp = "", n = 0;
-    ["bkD", "bkE", "bkP", "bkS"].forEach(id => { d[id] = $(id).value; });
-    $("bkPaste").value.split(/\r?\n/).map(s => s.trim()).filter(Boolean).forEach(line => {
-      const g = /^(\d+)\s*조$/.exec(line) || (/^혼자$/.test(line) ? [0, "0"] : null); if (g) { grp = g[1]; return; }
-      const r = names.find(x => line.includes(x.name)), m = /(\d+:\d{1,2}(?:\.\d+)?|\d+(?:\.\d+)?)\s*$/.exec(line.replace(r ? r.name : "", " "));
-      if (!r || !m) { miss.push(line); return; }
-      d[r.id + "|" + f] = m[1]; if (grp !== "") d[r.id + "|" + f + "g"] = grp; n++;
-    });
-    save(); show(cur.tab);
-    toast(n + "명을 표에 채웠습니다. 확인 후 \"기록 저장\"을 누르세요");
-    if (miss.length) alert("이름이나 기록을 못 찾은 줄:\n" + miss.join("\n"));
+  if (act === "bkPaste") {   /* 메모 → 미리보기 (아직 저장 안 됨). 조건은 위에서 고른 날짜·종목·장소·출발 */
+    const pvNow = () => ({ text: $("bkPaste").value, slot: $("bkPasteF").value, date: $("bkD").value || TODAY, event: $("bkE").value.trim(), place: $("bkP").value, start: $("bkS").value });
+    const p = pvNow();
+    if (!p.event) { toast("위에서 종목을 먼저 적어 주세요"); return true; }
+    if (!p.text.trim()) { toast("메모를 붙여넣어 주세요"); return true; }
+    cur.pvText = p.text; cur.pvSlot = p.slot; cur.pv = p;
+    cur.bkEv = p.event; cur.recDate = p.date; cur.bkPlace = p.place; cur.bkStart = p.start;   /* 화면을 다시 그려도 위의 날짜·종목·조건이 그대로 보이게 */
+    if (S.meta.bkDraft) { const d = S.meta.bkDraft; d.bkD = p.date; d.bkE = p.event; d.bkP = p.place; d.bkS = p.start; save(); }
+    show(cur.tab);
+    const box = document.querySelector(".pv"); if (box) box.scrollIntoView({ block: "start", behavior: "smooth" });
     return true;
+  }
+  if (act === "pvCancel") { delete cur.pv; show(cur.tab); const t = $("bkPaste"); if (t) t.focus(); return true; }
+  if (act === "pvSave") {
+    const p = cur.pv; if (!p) return true;
+    const nowC = { date: $("bkD").value || TODAY, event: $("bkE").value.trim(), place: $("bkP").value, start: $("bkS").value };
+    if (["date", "event", "place", "start"].some(k => nowC[k] !== p[k])) { Object.assign(p, nowC); cur.bkEv = p.event; cur.recDate = p.date; cur.bkPlace = p.place; cur.bkStart = p.start; if (S.meta.bkDraft) Object.assign(S.meta.bkDraft, { bkD: p.date, bkE: p.event, bkP: p.place, bkS: p.start }); show(cur.tab); toast("위의 날짜·종목·조건이 바뀌어 미리보기를 다시 만들었습니다. 확인 후 다시 누르세요"); return true; }
+    const rows = pvParse(p), ok = rows.filter(x => x.sid && x.marks.length), nBad = ok.reduce((s, x) => s + x.bad.filter(Boolean).length, 0), nSkip = rows.length - ok.length;
+    if (!ok.length) { toast("저장할 기록이 없습니다"); return true; }
+    if ((nBad || nSkip) && !ask((nBad ? "빨간 숫자 " + nBad + "개가 있습니다. 숫자를 다시 확인해 주세요.\n" : "") + (nSkip ? "명단에 없거나 기록이 없는 " + nSkip + "줄은 저장하지 않습니다.\n" : "") + "그래도 저장할까요?")) return true;
+    const batch = "p" + Date.now(); let n = 0;
+    ok.forEach(x => x.marks.forEach((m, i) => {
+      const note = [x.tags[i], p.place, p.start, x.memo].filter(Boolean).join(" · ");
+      S.records.push({ id: newId("x"), sid: x.sid, date: p.date, event: p.event, mark: m, kind: p.place === "대회" ? "대회" : "훈련", note, batch }); n++;
+    }));
+    S.meta.lastBatch = { id: batch, n, date: p.date, event: p.event, text: p.text, slot: p.slot };
+    delete cur.pv; delete cur.pvText;
+    cur.recEv = p.event; cur.bkEv = p.event; cur.recDate = p.date; cur.bkPlace = p.place; cur.bkStart = p.start; cur.recDay = undefined;
+    save(); show(cur.tab); toast(n + "개 기록을 저장했습니다. 잘못 넣었으면 \"되돌리기\"를 누르세요"); return true;
+  }
+  if (act === "pvUndo") {   /* 방금 넣은 묶음만 지우고, 붙여넣었던 글은 입력칸에 돌려놓음 */
+    const L = S.meta.lastBatch; if (!L) return true;
+    const before = S.records.length; S.records = S.records.filter(x => x.batch !== L.id);
+    cur.pvText = L.text || ""; cur.pvSlot = L.slot; delete cur.pv; delete S.meta.lastBatch;
+    save(); show(cur.tab); toast((before - S.records.length) + "개 기록을 지웠습니다. 붙여넣은 글은 입력칸에 남겨 두었습니다"); return true;
   }
   if (act === "bkSave") {
     const date = $("bkD").value || TODAY, event = $("bkE").value.trim(), place = $("bkP").value, start = $("bkS").value; let n = 0;
@@ -1853,6 +1935,7 @@ document.addEventListener("input", e => {
   ["bkD", "bkE", "bkP", "bkS"].forEach(id => { const x = document.getElementById(id); if (x) d[id] = x.value; });
   save();
 });
+document.addEventListener("input", e => { if (e.target.id === "bkPaste") cur.pvText = e.target.value; });   /* 붙여넣은 글은 화면을 다시 그려도 남김 */
 document.addEventListener("keydown", e => { if (e.key === "Enter" && e.target.id === "recM") { e.preventDefault(); document.querySelector('[data-act="recAdd"]').click(); } });
 document.addEventListener("input", e => {
   const t = e.target;
