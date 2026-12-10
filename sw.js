@@ -1,5 +1,5 @@
 /* 트랙 매니저 오프라인 작동: 새 버전을 낼 때 CACHE 이름만 올린다 */
-const CACHE = "trackmanager-v0.4.0";
+const CACHE = "trackmanager-v0.4.1";
 const ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS))); self.skipWaiting(); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });

@@ -163,7 +163,7 @@
 <body>
 <header>
   <div class="bar">
-    <h1>트랙 매니저 <small style="font-weight:normal;font-size:12px;color:#6b7280">v0.4.0 웹앱</small></h1>
+    <h1>트랙 매니저 <small style="font-weight:normal;font-size:12px;color:#6b7280">v0.4.1 웹앱</small></h1>
     <nav id="nav"></nav>
     <span id="saved"></span>
   </div>
@@ -189,7 +189,7 @@
 "use strict";
 /* ===================== 데이터 ===================== */
 const KEY = "trackmanager-data";   /* 버전이 바뀌어도 그대로 둘 것: 바꾸면 코치 기록이 안 보임 */
-const VERSION = "v0.4.0";
+const VERSION = "v0.4.1";
 const TABS = [["att","출석부"],["log","훈련일지"],["week","주간 계획"],["month","월간 계획"],["rec","기록"],["grow","성장 분석"],["meet","대회"],["counsel","상담일지"],["gear","장비"],["stat","출석 통계"],["report","주간 보고"],["roster","명단"],["set","설정·백업"]];
 /* 화면에 안 보일 탭. 값이 없으면(예전 데이터·처음 사용) 주간 계획만 숨김. 출석부·훈련일지·설정은 숨길 수 없음 */
 const TAB_FIXED = ["att", "log", "set"];
@@ -491,7 +491,7 @@ function autoFill(dayList, indoorOnly) {
     if (String(day.plan || "").trim() || day.event) return;
     if (id < TODAY) { past++; return; }
     const r = B.build(d, indoorOnly);
-    S.days[id] = Object.assign({}, day, { plan: r.lines.join("\n"), autoF: ["plan"] });   /* autoF: 자동으로 채운 칸 (지우기용) */
+    S.days[id] = Object.assign({}, day, { plan: r.lines.join("\n"), autoF: ["plan"] }); delete S.days[id].noDraft;   /* autoF: 자동으로 채운 칸 (지우기용) */
     if (!day.intensity) { S.days[id].intensity = r.intensity; S.days[id].autoF.push("intensity"); }
     if (!day.goal) { S.days[id].goal = r.goal; S.days[id].autoF.push("goal"); }   /* 월간 계획 목표 칸: "스피드: 30m 가속 질주" */
     n++;
@@ -518,21 +518,33 @@ function carryInto(id, draftIds) {
   if (items.some(x => x.i >= 0 ? done.has(x.i) : logTxt.includes(x.line))) return [];   /* 원래 메인 훈련을 하나라도 했으면 이월 없음 */
   return items.filter(x => x.i >= 0 && !ds[x.i].indoor && !had.includes(ds[x.i].name));
 }
+/* ----- 앞으로 2주 초안 -----
+   범위: 오늘부터 14일 안의 평일. 빈 날(계획·일지·대회 없음)은 초안을 새로 깔고(설정에서 끌 수 있음),
+   이미 있는 초안(isDraftDay)은 다시 계산. 코치가 계획을 지운 날(noDraft)·직접 고친 날(planHand)은 건드리지 않음 */
+const DRAFT_DAYS = 14;
+const autoDraftOn = () => S.meta.autoDraft !== "0";   /* 기본 켜기 */
+const draftWindow = () => { const out = []; for (let i = 0; i < DRAFT_DAYS; i++) { const d = addDays(fromIso(TODAY), i); if (d.getDay() > 0 && d.getDay() < 6) out.push(iso(d)); } return out; };
+const isEmptyDay = (id, d) => !d || (!d.event && !String(d.plan || "").trim() && !logLines(d).length && !(d.planHand || []).includes("plan") && !d.noDraft);
 /* 바뀐 날이 있으면 true. 저장은 부른 쪽에서 */
 function recalcDrafts() {
-  const ids = Object.keys(S.days).filter(id => isDraftDay(id, S.days[id])).sort();
+  const fill = autoDraftOn();
+  const ids = draftWindow().filter(id => isDraftDay(id, S.days[id]) || (fill && isEmptyDay(id, S.days[id])));
   if (!ids.length) return false;
   const B = draftBuilder(true); let changed = false;
   ids.forEach(id => {
-    const d = S.days[id], dt = fromIso(id); B.week(dt);
+    const d = S.days[id] || (S.days[id] = {}), dt = fromIso(id), fresh = !String(d.plan || "").trim(); B.week(dt);
     const carry = carryInto(id, ids); carry.forEach(x => B.use(x.i));
     const r = B.build(dt, !!d.indoorDraft);
-    const plan = carry.map(x => x.line).concat(r.lines).join("\n"), af = new Set(d.autoF || []); af.add("plan");
+    const plan = carry.map(x => x.line).concat(r.lines).join("\n");
+    if (!plan) { if (fresh && !Object.keys(d).length) delete S.days[id]; return; }
+    const af = new Set(d.autoF || []); af.add("plan");
+    if (fresh && !d.intensity) af.add("intensity");   /* 새로 까는 날: 빈 강도·목표도 채우고 autoF로 표시 */
+    if (fresh && !d.goal) af.add("goal");
     const upd = { plan };
     if (af.has("intensity")) upd.intensity = r.intensity;
     if (af.has("goal")) upd.goal = r.goal;
     const ci = carry.map(x => drills()[x.i].name);
-    const same = Object.keys(upd).every(k => d[k] === upd[k]) && JSON.stringify(d.carryIn || []) === JSON.stringify(ci) && (d.autoF || []).includes("plan");
+    const same = Object.keys(upd).every(k => d[k] === upd[k]) && JSON.stringify(d.carryIn || []) === JSON.stringify(ci) && (d.autoF || []).length === af.size;
     if (same) return;
     Object.assign(d, upd); d.autoF = [...af]; if (ci.length) d.carryIn = ci; else delete d.carryIn;
     changed = true;
@@ -556,7 +568,8 @@ function clearAuto(ids) {
   const targets = ids.filter(id => { const d = S.days[id] || {}; return d.autoF || (String(d.plan || "").trim() && !d.event); });
   if (!targets.length) { toast("지울 계획이 없습니다"); return; }
   if (!confirm(targets.length + "일의 계획을 지웁니다.\n자동으로 채운 훈련 목표·운동강도도 함께 지우고, 훈련일지는 그대로 둡니다. 계속할까요?")) return;
-  targets.forEach(id => { const d = S.days[id]; const f = d.autoF || ["plan"].concat(/^[상중하]$/.test(d.intensity || "") ? ["intensity"] : []).concat(isAutoGoal(d.goal) ? ["goal"] : []);
+  targets.forEach(id => { const d = S.days[id]; if (id >= TODAY) d.noDraft = "1";   /* 직접 지운 날은 2주 초안 자동으로 다시 채우지 않음 */
+    const f = d.autoF || ["plan"].concat(/^[상중하]$/.test(d.intensity || "") ? ["intensity"] : []).concat(isAutoGoal(d.goal) ? ["goal"] : []);
     f.forEach(k => { delete d[k]; }); delete d.autoF; });
   save(); show(cur.tab); toast(targets.length + "일의 계획을 지웠습니다");
 }
@@ -1133,6 +1146,10 @@ function extraAct(act, b) {
     const h = hiddenTabs(); S.meta.hiddenTabs = b.checked ? h.filter(x => x !== id) : h.concat(id);
     save(); show(cur.tab); return true;
   }
+  if (act === "draftTog") {   /* 설정: 앞으로 2주 초안 자동 켜기·끄기 (꺼도 이미 깔린 초안은 그대로) */
+    S.meta.autoDraft = b.checked ? "" : "0"; if (b.checked) recalcDrafts();
+    save(); show(cur.tab); toast(b.checked ? "앞으로 2주 빈 날에 초안을 깔았습니다" : "2주 초안 자동을 껐습니다 (이미 있는 초안은 그대로)"); return true;
+  }
   if (act === "openDrills" || act === "openWeek") { cur.weekMode = act === "openDrills" ? "drills" : ""; show("week"); window.scrollTo(0, 0); return true; }
   if (act === "reIndoor") {   /* 오늘·내일 초안을 실내 훈련으로 다시 짜기 */
     const d = S.days[b.dataset.d]; if (!d) return true;
@@ -1685,7 +1702,9 @@ function renderSet() {
       <div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin-bottom:10px">${TABS.map(([id, t]) => { const fixed = TAB_FIXED.includes(id); return `<label style="font-size:14px;white-space:nowrap"><input type="checkbox" data-act="tabTog" data-id="${id}" ${fixed || !hiddenTabs().includes(id) ? "checked" : ""} ${fixed ? "disabled" : ""}> ${t}</label>`; }).join("")}</div>
       <p class="hint" style="margin:0 0 6px">주간 계획 탭을 숨겨도 아래 버튼으로 열 수 있습니다.</p>
       <button class="btn" data-act="openDrills" title="훈련별 횟수·마지막 날짜, 자동 배열에 쓰는 목록">훈련 목록 열기</button>
-      <button class="btn" data-act="openWeek" title="주간 훈련계획서 보기·인쇄">주간 계획 열기</button></div>
+      <button class="btn" data-act="openWeek" title="주간 훈련계획서 보기·인쇄">주간 계획 열기</button>
+      <p style="margin:12px 0 0"><label style="font-size:14px"><input type="checkbox" data-act="draftTog" ${autoDraftOn() ? "checked" : ""}> <b>앞으로 2주 초안 자동</b></label></p>
+      <p class="hint" style="margin:4px 0 0">켜 두면 오늘부터 2주(평일) 안의 빈 날에 회색 초안(계획: …)을 깔고, 일지를 적을 때마다 다시 계산합니다. 계획을 직접 고치거나 "계획 지우기"로 지운 날은 건드리지 않습니다.</p></div>
     <div class="box"><h3>양식 기본값</h3><div class="grid">
       <label>훈련 운영</label><select data-meta="pm" class="btn" style="width:100%"><option value="" ${S.meta.pm ? "" : "selected"}>오전만</option><option value="1" ${S.meta.pm ? "selected" : ""}>오전 + 오후</option></select>
       ${f("school", "학교·클럽 이름")}${f("coach", "코치 이름 (보고서용)")}${f("team", "부서명")}${f("event", "종목")}${f("place", "기본 훈련장소")}${f("am", "오전 훈련시간")}${f("pmTime", "오후 훈련시간")}
@@ -2181,7 +2200,7 @@ document.addEventListener("change", e => {
       save(); show("gear"); return toast("장비를 추가했습니다");
     }
     if (d.partial && d.days) { if (!confirm("계획·일지만 담긴 파일입니다. 명단·출석·상담은 그대로 두고, 파일에 있는 날짜의 계획·일지만 덮어씁니다. 계속할까요?")) return; Object.keys(d.days).forEach(k => { S.days[k] = Object.assign({}, S.days[k], d.days[k]); }); if (d.metaSet) Object.assign(S.meta, d.metaSet); if (d.mplan) { S.mplan = S.mplan || {}; Object.keys(d.mplan).forEach(k => { S.mplan[k] = Object.assign({}, S.mplan[k], d.mplan[k]); }); } save(); show(cur.tab); return toast("계획·일지를 불러왔습니다"); }
-    if (!d.days || !d.roster) throw 0; if (!confirm("현재 내용을 불러온 파일 내용으로 바꿉니다. 계속할까요?")) return; S = normalize(d); save(); show(cur.tab); toast("불러왔습니다"); } catch (x) { alert("이 프로그램에서 저장한 백업 파일이 아닙니다."); } };
+    if (!d.days || !d.roster) throw 0; if (!confirm("현재 내용을 불러온 파일 내용으로 바꿉니다. 계속할까요?")) return; S = normalize(d); recalcDrafts(); save(); show(cur.tab); toast("불러왔습니다"); } catch (x) { alert("이 프로그램에서 저장한 백업 파일이 아닙니다."); } };
   fr.readAsText(e.target.files[0]);
 });
 if (FIRST_RUN) S = normalize(sampleData());
@@ -2191,6 +2210,7 @@ if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
   }).catch(() => {});
 }
 try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}   /* 브라우저가 기록을 임의로 지우지 않게 요청 */
+if (recalcDrafts()) save();   /* 앱을 열 때: 앞으로 2주 빈 날에 초안 깔기 (매일 하루씩 앞으로) */
 show(FIRST_RUN ? "grow" : "att");   /* 처음이면 성장 분석부터, 평소에는 출석 체크가 먼저 */
 if (FIRST_RUN) toast("예시 데이터(가상 학생 8명)로 열었습니다. 설정·백업에서 비울 수 있습니다");
 </script>
